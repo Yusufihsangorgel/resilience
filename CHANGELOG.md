@@ -1,5 +1,8 @@
 ## 1.1.4
 
+- README: the first code block is a runnable quick start that retries a flaky
+  call, with the output it prints. The Retry section points to it instead of
+  repeating the example.
 - README: the comparison with other packages is replaced by a short, sourced
   comparison with `package:retry`, covering when it is the better choice and
   when this package is. A short scope note sits above it.

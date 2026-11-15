@@ -5,6 +5,56 @@
 Retry with backoff and jitter, circuit breaker, timeout, rate limiter, and
 bulkhead policies for reliable async operations. Zero dependencies.
 
+## Quick start
+
+After `dart pub add resilience`, this program retries a flaky call and prints
+each failure on the way:
+
+```dart
+import 'dart:async';
+
+import 'package:resilience/resilience.dart';
+
+var calls = 0;
+
+Future<String> fetchData() async {
+  calls++;
+  if (calls < 3) {
+    throw TimeoutException('upstream timed out');
+  }
+  return 'ok after $calls calls';
+}
+
+Future<void> main() async {
+  final retry = Retry(
+    maxAttempts: 4,
+    backoff: Backoff.exponential(
+      initial: Duration(milliseconds: 200),
+      factor: 2,
+      max: Duration(seconds: 30),
+      jitter: 0.5,
+    ),
+    retryIf: (error) => error is TimeoutException,
+    onRetry: (event) =>
+        print('attempt ${event.attempt} failed: ${event.error}'),
+  );
+
+  print(await retry.execute(fetchData));
+}
+```
+
+It prints:
+
+```
+attempt 1 failed: TimeoutException: upstream timed out
+attempt 2 failed: TimeoutException: upstream timed out
+ok after 3 calls
+```
+
+`execute` returns the first success. It rethrows the last error once
+`maxAttempts` is used up or `retryIf` returns false. Every other policy class
+has the same `execute` method.
+
 ![A terminal run of the breaker example: two calls fail with 503, the breaker
 opens, and the calls after it fail fast without touching the network](https://raw.githubusercontent.com/Yusufihsangorgel/resilience/main/doc/demo.gif)
 
@@ -85,25 +135,7 @@ and `example/http_recipes.dart`.
 
 ## Retry
 
-```dart
-import 'dart:async';
-
-import 'package:resilience/resilience.dart';
-
-final retry = Retry(
-  maxAttempts: 4,
-  backoff: Backoff.exponential(
-    initial: Duration(milliseconds: 200),
-    factor: 2,
-    max: Duration(seconds: 30),
-    jitter: 0.5,
-  ),
-  retryIf: (error) => error is TimeoutException,
-  onRetry: (event) => log('attempt ${event.attempt} failed: ${event.error}'),
-);
-
-final data = await retry.execute(() => fetchData());
-```
+The [quick start](#quick-start) sets all four `Retry` options.
 
 `maxAttempts` counts the first attempt: `maxAttempts: 4` means one
 initial call plus up to three retries. When `retryIf` is omitted, every
