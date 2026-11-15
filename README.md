@@ -8,7 +8,7 @@ bulkhead policies for reliable async operations. Zero dependencies.
 ## Quick start
 
 After `dart pub add resilience`, this program retries a flaky call and prints
-each failure on the way:
+each failed attempt and then the result:
 
 ```dart
 import 'dart:async';
