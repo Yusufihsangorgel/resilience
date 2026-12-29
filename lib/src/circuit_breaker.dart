@@ -120,6 +120,7 @@ final class CircuitBreaker implements Policy {
   final DateTime Function()? _now;
 
   CircuitState _state = CircuitState.closed;
+  int _generation = 0;
   int _consecutiveFailures = 0;
 
   /// When the breaker opened, on the injected wall clock. Null unless [_now]
@@ -152,12 +153,13 @@ final class CircuitBreaker implements Policy {
   Future<T> execute<T>(Future<T> Function() action) async {
     _admit();
     final isTrial = _state == CircuitState.halfOpen;
+    final generation = _generation;
     try {
       final result = await action();
-      _onSuccess(isTrial: isTrial);
+      _onSuccess(generation, isTrial: isTrial);
       return result;
     } catch (error) {
-      _onFailure(error, isTrial: isTrial);
+      _onFailure(error, generation, isTrial: isTrial);
       rethrow;
     }
   }
@@ -185,21 +187,33 @@ final class CircuitBreaker implements Policy {
     }
   }
 
-  void _onSuccess({required bool isTrial}) {
+  void _onSuccess(int admittedGeneration, {required bool isTrial}) {
+    if (admittedGeneration != _generation) {
+      // A stale success from a call admitted in an earlier generation is
+      // ignored.
+      return;
+    }
     if (isTrial) {
       _trialInFlight = false;
       _consecutiveFailures = 0;
       _openedAt = null;
       _openTimer = null;
       _transitionTo(CircuitState.closed);
-    } else if (_state == CircuitState.closed) {
+    } else {
       _consecutiveFailures = 0;
     }
-    // A stale success from a call admitted before the breaker opened is
-    // ignored.
   }
 
-  void _onFailure(Object error, {required bool isTrial}) {
+  void _onFailure(
+    Object error,
+    int admittedGeneration, {
+    required bool isTrial,
+  }) {
+    if (admittedGeneration != _generation) {
+      // A stale failure from a call admitted in an earlier generation is
+      // ignored.
+      return;
+    }
     final counts = _countAs?.call(error) ?? true;
     if (isTrial) {
       _trialInFlight = false;
@@ -208,14 +222,12 @@ final class CircuitBreaker implements Policy {
       }
       // An uncounted trial failure keeps the breaker half-open; the next
       // call gets a new trial.
-    } else if (_state == CircuitState.closed && counts) {
+    } else if (counts) {
       _consecutiveFailures++;
       if (_consecutiveFailures >= failureThreshold) {
         _open();
       }
     }
-    // A stale failure from a call admitted before the breaker opened is
-    // ignored.
   }
 
   void _open() {
@@ -234,6 +246,7 @@ final class CircuitBreaker implements Policy {
       return;
     }
     _state = next;
+    _generation++;
     _onStateChange?.call(next);
   }
 }
