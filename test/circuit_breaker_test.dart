@@ -225,5 +225,180 @@ void main() {
         throwsArgumentError,
       );
     });
+
+    test(
+      'ignores a late failure from an earlier closed generation after recovery',
+      () async {
+        final states = <CircuitState>[];
+        final breaker = CircuitBreaker(
+          failureThreshold: 1,
+          resetTimeout: const Duration(seconds: 30),
+          onStateChange: states.add,
+          now: clock.call,
+        );
+
+        final pendingA = Completer<String>();
+        final callA = breaker
+            .execute(() => pendingA.future)
+            .then<Object>((value) => value, onError: (Object error) => error);
+
+        await expectLater(breaker.execute(_fail), throwsFormatException);
+        expect(breaker.state, CircuitState.open);
+
+        clock.advance(const Duration(seconds: 30));
+        expect(await breaker.execute(() async => 'trial ok'), 'trial ok');
+        expect(breaker.state, CircuitState.closed);
+
+        final lateError = StateError('A failed late');
+        pendingA.completeError(lateError);
+        expect(identical(await callA, lateError), isTrue);
+
+        expect(breaker.state, CircuitState.closed);
+        expect(states, [
+          CircuitState.open,
+          CircuitState.halfOpen,
+          CircuitState.closed,
+        ]);
+        expect(await breaker.execute(() async => 'next ok'), 'next ok');
+      },
+    );
+
+    test(
+      'ignores a late success from an earlier closed generation after recovery',
+      () async {
+        final breaker = CircuitBreaker(
+          failureThreshold: 2,
+          resetTimeout: const Duration(seconds: 30),
+          now: clock.call,
+        );
+
+        final pendingA = Completer<String>();
+        final callA = breaker.execute(() => pendingA.future);
+
+        await expectLater(breaker.execute(_fail), throwsFormatException);
+        await expectLater(breaker.execute(_fail), throwsFormatException);
+        expect(breaker.state, CircuitState.open);
+
+        clock.advance(const Duration(seconds: 30));
+        expect(await breaker.execute(() async => 'trial ok'), 'trial ok');
+        expect(breaker.state, CircuitState.closed);
+
+        // One failure in the new closed generation, followed by the stale
+        // success from the previous generation: the count must remain 1.
+        await expectLater(breaker.execute(_fail), throwsFormatException);
+        pendingA.complete('stale ok');
+        expect(await callA, 'stale ok');
+        expect(breaker.state, CircuitState.closed);
+
+        // A second failure in the new generation opens the breaker.
+        await expectLater(breaker.execute(_fail), throwsFormatException);
+        expect(breaker.state, CircuitState.open);
+      },
+    );
+
+    test(
+      'ignores stale outcomes while a half-open trial is in flight',
+      () async {
+        final states = <CircuitState>[];
+        final breaker = CircuitBreaker(
+          failureThreshold: 1,
+          resetTimeout: const Duration(seconds: 30),
+          onStateChange: states.add,
+          now: clock.call,
+        );
+
+        final pendingFailure = Completer<String>();
+        final pendingSuccess = Completer<String>();
+        final callA = breaker
+            .execute(() => pendingFailure.future)
+            .then<Object>((value) => value, onError: (Object error) => error);
+        final callB = breaker.execute(() => pendingSuccess.future);
+
+        await expectLater(breaker.execute(_fail), throwsFormatException);
+        clock.advance(const Duration(seconds: 30));
+
+        final trialGate = Completer<String>();
+        final trialCall = breaker.execute(() => trialGate.future);
+        expect(breaker.state, CircuitState.halfOpen);
+
+        final lateError = StateError('late failure during trial');
+        pendingFailure.completeError(lateError);
+        pendingSuccess.complete('late success during trial');
+        expect(identical(await callA, lateError), isTrue);
+        expect(await callB, 'late success during trial');
+
+        // Neither stale outcome closed, reopened, or freed the trial slot.
+        expect(breaker.state, CircuitState.halfOpen);
+        await expectLater(
+          breaker.execute(() async => 'blocked'),
+          throwsA(
+            isA<CircuitOpenException>().having(
+              (e) => e.retryAfter,
+              'retryAfter',
+              Duration.zero,
+            ),
+          ),
+        );
+
+        trialGate.complete('trial ok');
+        expect(await trialCall, 'trial ok');
+        expect(breaker.state, CircuitState.closed);
+        expect(states, [
+          CircuitState.open,
+          CircuitState.halfOpen,
+          CircuitState.closed,
+        ]);
+      },
+    );
+
+    test(
+      'ignores a late failure while open without restarting resetTimeout',
+      () async {
+        final states = <CircuitState>[];
+        final breaker = CircuitBreaker(
+          failureThreshold: 1,
+          resetTimeout: const Duration(seconds: 30),
+          onStateChange: states.add,
+          now: clock.call,
+        );
+
+        final pendingA = Completer<String>();
+        final callA = breaker
+            .execute(() => pendingA.future)
+            .then<Object>((value) => value, onError: (Object error) => error);
+
+        await expectLater(breaker.execute(_fail), throwsFormatException);
+        expect(breaker.state, CircuitState.open);
+
+        clock.advance(const Duration(seconds: 20));
+        final lateError = StateError('late failure while open');
+        pendingA.completeError(lateError);
+        expect(identical(await callA, lateError), isTrue);
+        expect(states, [CircuitState.open]);
+
+        // Only 10s remain from the original open timestamp.
+        clock.advance(const Duration(seconds: 10));
+        expect(await breaker.execute(() async => 'trial ok'), 'trial ok');
+        expect(breaker.state, CircuitState.closed);
+      },
+    );
+
+    test(
+      'counts concurrent calls within the same closed generation normally',
+      () async {
+        final breaker = CircuitBreaker(failureThreshold: 2, now: clock.call);
+
+        final pendingA = Completer<String>();
+        final callA = breaker.execute(() => pendingA.future);
+
+        await expectLater(breaker.execute(_fail), throwsFormatException);
+        pendingA.complete('ok');
+        expect(await callA, 'ok');
+
+        // Call A's success in the same closed generation reset the failure count.
+        await expectLater(breaker.execute(_fail), throwsFormatException);
+        expect(breaker.state, CircuitState.closed);
+      },
+    );
   });
 }

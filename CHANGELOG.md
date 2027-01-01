@@ -1,3 +1,12 @@
+## Unreleased
+
+- `CircuitBreaker`: a call admitted before the breaker opened no longer
+  drives the state when it finishes late. Its outcome is ignored once the
+  breaker has changed state since admission, so a late failure cannot reopen
+  the breaker after a successful recovery trial, and a late success cannot
+  clear failures counted in the new closed period. The caller still receives
+  its own result or error.
+
 ## 1.1.4
 
 - README: the first code block is a runnable quick start that retries a flaky
